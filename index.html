@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>2048</title>
+<style>
+  body {
+    background: #faf8ef;
+    font-family: sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-top: 40px;
+  }
+
+  #score {
+    font-size: 28px;
+    margin-bottom: 20px;
+    font-weight: bold;
+  }
+
+  #autoBtn {
+    font-size: 20px;
+    padding: 8px 20px;
+    margin-bottom: 20px;
+  }
+
+  #board {
+    position: relative;
+    width: 365px;
+    height: 365px;
+    background: #bbada0;
+    border-radius: 10px;
+    box-sizing: border-box;
+  }
+
+  .cell {
+    position: absolute;
+    width: 80px;
+    height: 80px;
+    background: #cdc1b4;
+    border-radius: 5px;
+  }
+
+  .tile {
+    position: absolute;
+    width: 80px;
+    height: 80px;
+    border-radius: 5px;
+    font-size: 30px;
+    font-weight: bold;
+    color: #776e65;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    transition: left 0.15s ease, top 0.15s ease;
+  }
+
+  .new { animation: pop 0.2s ease-out; }
+  .merge { animation: merge 0.2s ease-out; }
+
+  @keyframes pop {
+    0% { transform: scale(0); opacity: 0; }
+    60% { transform: scale(1.15); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  @keyframes merge {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.2); }
+    100% { transform: scale(1); }
+  }
+</style>
+</head>
+<body>
+
+<div id="score">Score: 0</div>
+<button id="autoBtn">Auto: OFF</button>
+<div id="board"></div>
+
+<script>
+/* ============================
+   基本設定
+============================ */
+const size = 4;
+let board = [];
+let score = 0;
+let lastSpawn = null;
+
+const boardDiv = document.getElementById("board");
+const OFFSET = 7;
+
+const colors = {
+  2:"#eee4da",4:"#ede0c8",8:"#f2b179",16:"#f59563",
+  32:"#f67c5f",64:"#f65e3b",128:"#edcf72",256:"#edcc61",
+  512:"#edc850",1024:"#edc53f",2048:"#edc22e",
+  4096:"#3c3a32",8192:"#1f1d1a",
+  16384:"#000000",32768:"#4c0000",65536:"#2b0000"
+};
+
+/* ============================
+   Auto
+============================ */
+let auto = false;
+let autoTimer = null;
+
+document.getElementById("autoBtn").onclick = () => {
+  auto = !auto;
+  document.getElementById("autoBtn").textContent = auto ? "Auto: ON" : "Auto: OFF";
+  if (auto) startAuto();
+  else stopAuto();
+};
+
+function startAuto() {
+  if (autoTimer) return;
+  autoTimer = setInterval(() => {
+    const dir = getBestMove();
+    if (dir) move(dir);
+  }, 20);
+}
+
+function stopAuto() {
+  clearInterval(autoTimer);
+  autoTimer = null;
+}
+
+/* ============================
+   評価関数
+============================ */
+function evalEmptyTiles(bd) {
+  let c = 0;
+  for (let i = 0; i < size; i++)
+    for (let j = 0; j < size; j++)
+      if (bd[i][j] === 0) c++;
+  return c * 700;
+}
+
+function evalSmoothness(bd) {
+  let s = 0;
+  for (let i = 0; i < size; i++) {
+    for (let j = 0; j < size; j++) {
+      if (bd[i][j] === 0) continue;
+      const v = Math.log2(bd[i][j]);
+      if (j + 1 < size && bd[i][j+1] !== 0)
+        s -= Math.abs(v - Math.log2(bd[i][j+1]));
+      if (i + 1 < size && bd[i+1][j] !== 0)
+        s -= Math.abs(v - Math.log2(bd[i+1][j]));
+    }
+  }
+  return s * 50;
+}
+
+function evalMonotonicity(bd) {
+  let s = 0;
+  for (let i = 0; i < size; i++)
+    for (let j = 0; j < size - 1; j++)
+      s += bd[i][j] >= bd[i][j+1] ? 6 : -4;
+
+  for (let j = 0; j < size; j++)
+    for (let i = 0; i < size - 1; i++)
+      s += bd[i][j] >= bd[i+1][j] ? 6 : -4;
+
+  return s;
+}
+
+function maxTilePosition(bd) {
+  let max = 0, pos = {i:0,j:0};
+  for (let i=0;i<size;i++)
+    for (let j=0;j<size;j++)
+      if (bd[i][j] > max) { max = bd[i][j]; pos = {i,j}; }
+  return pos;
+}
+
+function evalMaxTilePosition(bd) {
+  const p = maxTilePosition(bd);
+  return (size - p.i + size - p.j) * 200;
+}
+
+function evaluateBoard(bd) {
+  return evalEmptyTiles(bd)
+       + evalSmoothness(bd)
+       + evalMonotonicity(bd)
+       + evalMaxTilePosition(bd);
+}
+
+/* ============================
+   4手先読み AI
+============================ */
+function getBestMove() {
+  const dirs = ["up", "left", "right", "down"];
+
+  let bestDir = null;
+  let bestScore = -Infinity;
+
+  for (const dir of dirs) {
+    const b1 = clone(board);
+    if (!simulateMove(b1, dir)) continue;
+
+    const spawn1 = getSpawnList(b1);
+
+    let total = 0, count = 0;
+
+    for (const s1 of spawn1) {
+      const b2 = clone(b1);
+      b2[s1.i][s1.j] = s1.v;
+
+      for (const dir2 of dirs) {
+        const b3 = clone(b2);
+        if (!simulateMove(b3, dir2)) continue;
+
+        const spawn2 = getSpawnList(b3);
+
+        for (const s2 of spawn2) {
+          const b4 = clone(b3);
+          b4[s2.i][s2.j] = s2.v;
+
+          for (const dir3 of dirs) {
+            const b5 = clone(b4);
+            if (!simulateMove(b5, dir3)) continue;
+
+            const spawn3 = getSpawnList(b5);
+
+            for (const s3 of spawn3) {
+              const b6 = clone(b5);
+              b6[s3.i][s3.j] = s3.v;
+
+              for (const dir4 of dirs) {
+                const b7 = clone(b6);
+                if (!simulateMove(b7, dir4)) continue;
+
+                total += evaluateBoard(b7);
+                count++;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (count === 0) continue;
+
+    const avg = total / count;
+    if (avg > bestScore) {
+      bestScore = avg;
+      bestDir = dir;
+    }
+  }
+
+  return bestDir;
+}
+
+function getSpawnList(bd) {
+  const empty = getEmpty(bd);
+  const list = [];
+
+  const cells = empty.length > 4 ? shuffle(empty).slice(0, 4) : empty;
+
+  for (const pos of cells) {
+    list.push({ i: pos.i, j: pos.j, v: 2 });
+    list.push({ i: pos.i, j: pos.j, v: 4 });
+  }
+  return list;
+}
+
+/* ============================
+   盤面処理
+============================ */
+function clone(bd) {
+  return bd.map(r => r.slice());
+}
+
+function getEmpty(bd) {
+  const a=[];
+  for (let i=0;i<size;i++)
+    for (let j=0;j<size;j++)
+      if (bd[i][j]===0) a.push({i,j});
+  return a;
+}
+
+function shuffle(a) {
+  return a.map(v=>({v,r:Math.random()}))
+          .sort((a,b)=>a.r-b.r)
+          .map(x=>x.v);
+}
+
+function simulateMove(bd, dir) {
+  let moved = false;
+
+  function slide(arr) {
+    arr = arr.filter(v => v !== 0);
+    for (let i = 0; i < arr.length - 1; i++) {
+      if (arr[i] === arr[i + 1]) {
+        arr[i] *= 2;
+        arr[i + 1] = 0;
+      }
+    }
+    arr = arr.filter(v => v !== 0);
+    while (arr.length < size) arr.push(0);
+    return arr;
+  }
+
+  if (dir === "left") {
+    for (let i = 0; i < size; i++) {
+      const newRow = slide(bd[i]);
+      if (newRow.toString() !== bd[i].toString()) moved = true;
+      bd[i] = newRow;
+    }
+  }
+
+  if (dir === "right") {
+    for (let i = 0; i < size; i++) {
+      let row = bd[i].slice().reverse();
+      row = slide(row);
+      row.reverse();
+      if (row.toString() !== bd[i].toString()) moved = true;
+      bd[i] = row;
+    }
+  }
+
+  if (dir === "up") {
+    for (let j = 0; j < size; j++) {
+      let col = [];
+      for (let i = 0; i < size; i++) col.push(bd[i][j]);
+      col = slide(col);
+      for (let i = 0; i < size; i++) {
+        if (bd[i][j] !== col[i]) moved = true;
+        bd[i][j] = col[i];
+      }
+    }
+  }
+
+  if (dir === "down") {
+    for (let j = 0; j < size; j++) {
+      let col = [];
+      for (let i = 0; i < size; i++) col.push(bd[i][j]);
+      col = col.reverse();
+      col = slide(col);
+      col.reverse();
+      for (let i = 0; i < size; i++) {
+        if (bd[i][j] !== col[i]) moved = true;
+        bd[i][j] = col[i];
+      }
+    }
+  }
+
+  return moved;
+}
+
+/* ============================
+   描画
+============================ */
+function drawGrid() {
+  boardDiv.innerHTML = "";
+  for (let i=0;i<size;i++)
+    for (let j=0;j<size;j++) {
+      const c = document.createElement("div");
+      c.className="cell";
+      c.style.left = j*90 + OFFSET + "px";
+      c.style.top  = i*90 + OFFSET + "px";
+      boardDiv.appendChild(c);
+    }
+}
+
+function render(anim=[]) {
+  document.querySelectorAll(".tile").forEach(t=>t.remove());
+  for (let i=0;i<size;i++)
+    for (let j=0;j<size;j++)
+      if (board[i][j]!==0) {
+        const t = document.createElement("div");
+        t.className="tile";
+        t.textContent = board[i][j];
+        t.style.background = colors[board[i][j]] || "#3c3a32";
+        t.style.left = j*90 + OFFSET + "px";
+        t.style.top  = i*90 + OFFSET + "px";
+
+        if (lastSpawn && lastSpawn.i===i && lastSpawn.j===j)
+          t.classList.add("new");
+
+        const a = anim.find(x=>x.i===i && x.j===j);
+        if (a) t.classList.add(a.type);
+
+        boardDiv.appendChild(t);
+      }
+  lastSpawn = null;
+}
+
+function updateScore() {
+  document.getElementById("score").textContent = "Score: " + score;
+}
+
+/* ============================
+   ゲーム処理
+============================ */
+function spawn() {
+  const empty = getEmpty(board);
+  if (empty.length===0) return;
+  const p = empty[Math.floor(Math.random()*empty.length)];
+  board[p.i][p.j] = Math.random()<0.3?4:2;
+  lastSpawn = p;
+}
+
+function move(dir) {
+  let moved = false;
+  let anim = [];
+  const before = board.map(r=>r.slice());
+
+  function slide(arr) {
+    arr = arr.filter(v=>v!==0);
+    for (let i=0;i<arr.length-1;i++)
+      if (arr[i]===arr[i+1]) { arr[i]*=2; score+=arr[i]; arr[i+1]=0; }
+    arr = arr.filter(v=>v!==0);
+    while (arr.length<size) arr.push(0);
+    return arr;
+  }
+
+  if (dir==="left") {
+    for (let i=0;i<size;i++) {
+      const n = slide(board[i]);
+      if (n.toString()!==board[i].toString()) moved=true;
+      board[i]=n;
+    }
+  }
+  if (dir==="right") {
+    for (let i=0;i<size;i++) {
+      let r = board[i].slice().reverse();
+      r = slide(r);
+      r.reverse();
+      if (r.toString()!==board[i].toString()) moved=true;
+      board[i]=r;
+    }
+  }
+  if (dir==="up") {
+    for (let j=0;j<size;j++) {
+      let c=[];
+      for (let i=0;i<size;i++) c.push(board[i][j]);
+      c = slide(c);
+      for (let i=0;i<size;i++) {
+        if (board[i][j]!==c[i]) moved=true;
+        board[i][j]=c[i];
+      }
+    }
+  }
+  if (dir==="down") {
+    for (let j=0;j<size;j++) {
+      let c=[];
+      for (let i=0;i<size;i++) c.push(board[i][j]);
+      c = c.reverse();
+      c = slide(c);
+      c.reverse();
+      for (let i=0;i<size;i++) {
+        if (board[i][j]!==c[i]) moved=true;
+        board[i][j]=c[i];
+      }
+    }
+  }
+
+  if (!moved) return;
+
+  updateScore();
+
+  for (let i=0;i<size;i++)
+    for (let j=0;j<size;j++)
+      if (board[i][j]!==0 && before[i][j]!==board[i][j])
+        anim.push({i,j,type:"merge"});
+
+  render(anim);
+
+  setTimeout(()=>{
+    spawn();
+    render([{...lastSpawn,type:"new"}]);
+    if (isGameOver()) alert("Game Over!");
+  },150);
+}
+
+function isGameOver() {
+  for (let i=0;i<size;i++)
+    for (let j=0;j<size;j++) {
+      if (board[i][j]===0) return false;
+      if (j<size-1 && board[i][j]===board[i][j+1]) return false;
+      if (i<size-1 && board[i][j]===board[i+1][j]) return false;
+    }
+  return true;
+}
+
+/* ============================
+   初期化
+============================ */
+function init() {
+  board = Array.from({length:size},()=>Array(size).fill(0));
+  score = 0;
+  updateScore();
+  drawGrid();
+  spawn();
+  spawn();
+  render();
+}
+
+document.addEventListener("keydown", e => {
+  if (e.key==="ArrowLeft") move("left");
+  if (e.key==="ArrowRight") move("right");
+  if (e.key==="ArrowUp") move("up");
+  if (e.key==="ArrowDown") move("down");
+});
+
+init();
+</script>
+
+</body>
+</html>
